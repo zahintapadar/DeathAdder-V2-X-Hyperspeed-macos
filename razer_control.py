@@ -3,12 +3,33 @@ import struct
 import time
 import usb.core
 import usb.util
-from typing import Optional, Tuple, List
+from typing import Optional, Tuple, List, Dict
 from enum import Enum
 
 # Razer USB constants
 RAZER_VENDOR_ID = 0x1532
+
+# Device Product IDs
 BASILISK_V3_X_HYPERSPEED_PID = 0x00B9
+DEATHADDER_V2_X_PID = 0x009C
+
+# Device configurations
+DEVICE_CONFIGS = {
+    BASILISK_V3_X_HYPERSPEED_PID: {
+        'name': 'Razer Basilisk V3 X HyperSpeed',
+        'has_battery': True,
+        'has_scroll_wheel_led': True,
+        'transaction_id': 0x1F,
+        'max_dpi': 35000,
+    },
+    DEATHADDER_V2_X_PID: {
+        'name': 'Razer DeathAdder V2 X HyperSpeed',
+        'has_battery': True,
+        'has_scroll_wheel_led': True,
+        'transaction_id': 0x1F,  # Same as Basilisk
+        'max_dpi': 35000,
+    },
+}
 
 # USB Control constants - from OpenRazer
 USB_REQUEST_TYPE_OUT = 0x21  # USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_OUT
@@ -44,10 +65,10 @@ class LEDEffect(Enum):
 
 class RazerReport:
     """Represents a Razer USB HID report matching OpenRazer structure"""
-    def __init__(self, command_class: int, command_id: int, data_size: int = 0):
+    def __init__(self, command_class: int, command_id: int, data_size: int = 0, transaction_id: int = 0x1F):
         self.report = bytearray(USB_REPORT_LEN)
         self.report[0] = 0x00  # Status - new command
-        self.report[1] = BASILISK_TRANSACTION_ID  # Transaction ID for Basilisk V3 X
+        self.report[1] = transaction_id  # Transaction ID (device-specific)
         self.report[2] = 0x00  # Remaining packets high
         self.report[3] = 0x00  # Remaining packets low
         self.report[4] = 0x00  # Protocol type
@@ -75,13 +96,54 @@ class RazerReport:
         return bytes(self.report)
 
 class RazerBasiliskControl:
-    """Control interface for Razer Basilisk V3 X HyperSpeed - Fixed Version"""
+    """Control interface for Razer devices (Basilisk V3 X HyperSpeed, DeathAdder V2 X, etc.)"""
     
-    def __init__(self):
-        # Don't store device reference - get it fresh each time
-        device = usb.core.find(idVendor=RAZER_VENDOR_ID, idProduct=BASILISK_V3_X_HYPERSPEED_PID)
-        if device is None:
-            raise ValueError("Razer Basilisk V3 X HyperSpeed not found. Make sure it's connected.")
+    def __init__(self, product_id: int = None):
+        """Initialize connection to Razer device
+        
+        Args:
+            product_id: Specific product ID to connect to. If None, tries to find any supported device.
+        """
+        self.device = None
+        self.product_id = product_id
+        self.config = None
+        
+        # Try to find device
+        if product_id:
+            # Connect to specific device
+            device = usb.core.find(idVendor=RAZER_VENDOR_ID, idProduct=product_id)
+            if device is None:
+                config = DEVICE_CONFIGS.get(product_id, {})
+                device_name = config.get('name', f'Unknown device (0x{product_id:04X})')
+                raise ValueError(f"{device_name} not found. Make sure it's connected.")
+            self.device = device
+            self.config = DEVICE_CONFIGS.get(product_id)
+            self.product_id = product_id
+        else:
+            # Try to find any supported device
+            for pid, config in DEVICE_CONFIGS.items():
+                device = usb.core.find(idVendor=RAZER_VENDOR_ID, idProduct=pid)
+                if device:
+                    self.device = device
+                    self.config = config
+                    self.product_id = pid
+                    break
+            
+            if not self.device:
+                supported = ", ".join([f"{c['name']} (0x{pid:04X})" for pid, c in DEVICE_CONFIGS.items()])
+                raise ValueError(f"No supported Razer device found. Supported: {supported}")
+    
+    def get_device_name(self) -> str:
+        """Get the name of the connected device"""
+        return self.config.get('name', 'Unknown Device') if self.config else 'Unknown Device'
+    
+    def has_battery(self) -> bool:
+        """Check if device has battery"""
+        return self.config.get('has_battery', False) if self.config else False
+    
+    def has_scroll_wheel_led(self) -> bool:
+        """Check if device has scroll wheel LED"""
+        return self.config.get('has_scroll_wheel_led', False) if self.config else False
     
     def _send_command(self, report: RazerReport) -> bytes:
         """Send a command to the device and get response"""
@@ -91,7 +153,7 @@ class RazerBasiliskControl:
         
         try:
             # Get fresh device each time
-            device = usb.core.find(idVendor=RAZER_VENDOR_ID, idProduct=BASILISK_V3_X_HYPERSPEED_PID)
+            device = usb.core.find(idVendor=RAZER_VENDOR_ID, idProduct=self.product_id)
             if not device:
                 return None
             
@@ -159,7 +221,7 @@ class RazerBasiliskControl:
     
     def get_firmware_version(self) -> str:
         """Get firmware version"""
-        report = RazerReport(0x00, 0x81, 0x02)
+        report = RazerReport(0x00, 0x81, 0x02, self.config.get('transaction_id', 0x1F))
         response = self._send_command(report)
         
         if response and len(response) >= 10 and response[0] == RAZER_CMD_SUCCESSFUL:
@@ -169,9 +231,12 @@ class RazerBasiliskControl:
         return "Unknown"
         
     def get_battery_level(self) -> int:
-        """Get battery level (0-100%)"""
+        """Get battery level (0-100%). Returns -1 if not supported or unavailable."""
+        if not self.has_battery():
+            return -1
+            
         # For Basilisk V3 X HyperSpeed, battery command needs no data_size
-        report = RazerReport(0x07, 0x80, 0x00)  # data_size = 0
+        report = RazerReport(0x07, 0x80, 0x00, self.config.get('transaction_id', 0x1F))
         response = self._send_command(report)
         
         if response and len(response) >= 10:
@@ -190,8 +255,11 @@ class RazerBasiliskControl:
         return -1
         
     def get_charging_status(self) -> bool:
-        """Check if device is charging"""
-        report = RazerReport(0x07, 0x84, 0x02)
+        """Check if device is charging. Returns False if not supported."""
+        if not self.has_battery():
+            return False
+            
+        report = RazerReport(0x07, 0x84, 0x02, self.config.get('transaction_id', 0x1F))
         response = self._send_command(report)
         
         if response and len(response) >= 9 and response[0] == RAZER_CMD_SUCCESSFUL:
@@ -200,7 +268,7 @@ class RazerBasiliskControl:
         
     def get_dpi(self) -> Tuple[int, int]:
         """Get current DPI (x, y)"""
-        report = RazerReport(0x04, 0x85, 0x07)
+        report = RazerReport(0x04, 0x85, 0x07, self.config.get('transaction_id', 0x1F))
         report.set_arguments(0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
         response = self._send_command(report)
         
@@ -211,14 +279,15 @@ class RazerBasiliskControl:
         return (0, 0)
         
     def set_dpi(self, dpi_x: int, dpi_y: int = None):
-        """Set DPI (100-35000)"""
+        """Set DPI"""
         if dpi_y is None:
             dpi_y = dpi_x
-            
-        dpi_x = max(100, min(35000, dpi_x))
-        dpi_y = max(100, min(35000, dpi_y))
         
-        report = RazerReport(0x04, 0x05, 0x07)
+        max_dpi = self.config.get('max_dpi', 35000)
+        dpi_x = max(100, min(max_dpi, dpi_x))
+        dpi_y = max(100, min(max_dpi, dpi_y))
+        
+        report = RazerReport(0x04, 0x05, 0x07, self.config.get('transaction_id', 0x1F))
         dpi_x_bytes = struct.pack('>H', dpi_x)
         dpi_y_bytes = struct.pack('>H', dpi_y)
         report.set_arguments(0x01, dpi_x_bytes[0], dpi_x_bytes[1], dpi_y_bytes[0], dpi_y_bytes[1], 0x00, 0x00)
@@ -228,7 +297,7 @@ class RazerBasiliskControl:
         
     def get_scroll_brightness(self) -> int:
         """Get scroll wheel LED brightness (0-100%)"""
-        report = RazerReport(0x0F, 0x84, 0x03)
+        report = RazerReport(0x0F, 0x84, 0x03, self.config.get('transaction_id', 0x1F))
         report.set_arguments(0x01, SCROLL_WHEEL_LED, 0x00)
         response = self._send_command(report)
         
@@ -240,7 +309,7 @@ class RazerBasiliskControl:
         """Try to get current scroll wheel effect and color"""
         try:
             # Try to get the current LED state - use extended matrix GET
-            report = RazerReport(0x0F, 0x82, 0x03)  # GET effect  
+            report = RazerReport(0x0F, 0x82, 0x03, self.config.get('transaction_id', 0x1F))  # GET effect  
             report.set_arguments(0x01, SCROLL_WHEEL_LED, 0x00)
             response = self._send_command(report)
             
@@ -291,7 +360,7 @@ class RazerBasiliskControl:
         brightness = max(0, min(100, brightness))
         brightness_value = int((brightness / 100.0) * 255)
         
-        report = RazerReport(0x0F, 0x04, 0x03)
+        report = RazerReport(0x0F, 0x04, 0x03, self.config.get('transaction_id', 0x1F))
         report.set_arguments(0x01, SCROLL_WHEEL_LED, brightness_value)
         
         response = self._send_command(report)
@@ -299,41 +368,43 @@ class RazerBasiliskControl:
         
     def set_scroll_effect(self, effect: LEDEffect, color: Tuple[int, int, int] = None):
         """Set scroll wheel LED effect"""
+        transaction_id = self.config.get('transaction_id', 0x1F)
+        
         if effect == LEDEffect.STATIC and color:
-            report = RazerReport(0x0F, 0x02, 0x09)
+            report = RazerReport(0x0F, 0x02, 0x09, transaction_id)
             report.set_arguments(
                 0x01, SCROLL_WHEEL_LED, 0x01, 0x00, 0x00, 0x01,
                 color[0], color[1], color[2]
             )
         elif effect == LEDEffect.NONE:
-            report = RazerReport(0x0F, 0x02, 0x06)
+            report = RazerReport(0x0F, 0x02, 0x06, transaction_id)
             report.set_arguments(0x01, SCROLL_WHEEL_LED, 0x00, 0x00, 0x00, 0x00)
         elif effect == LEDEffect.SPECTRUM:
-            report = RazerReport(0x0F, 0x02, 0x06)
+            report = RazerReport(0x0F, 0x02, 0x06, transaction_id)
             report.set_arguments(0x01, SCROLL_WHEEL_LED, 0x04, 0x00, 0x00, 0x00)
         elif effect == LEDEffect.WAVE:
-            report = RazerReport(0x0F, 0x02, 0x06)
+            report = RazerReport(0x0F, 0x02, 0x06, transaction_id)
             report.set_arguments(0x01, SCROLL_WHEEL_LED, 0x04, 0x01, 0x28, 0x00)
         elif effect == LEDEffect.BREATHING and color:
-            report = RazerReport(0x0F, 0x02, 0x09)
+            report = RazerReport(0x0F, 0x02, 0x09, transaction_id)
             report.set_arguments(
                 0x01, SCROLL_WHEEL_LED, 0x03, 0x01, 0x00, 0x01,
                 color[0], color[1], color[2]
             )
         elif effect == LEDEffect.BREATHING_RANDOM:
-            report = RazerReport(0x0F, 0x02, 0x06)
+            report = RazerReport(0x0F, 0x02, 0x06, transaction_id)
             report.set_arguments(0x01, SCROLL_WHEEL_LED, 0x03, 0x00, 0x00, 0x00)
         elif effect == LEDEffect.BREATHING_DUAL and color:
             # For dual breathing, we'll use the same color twice for now
             # In a full implementation, you'd have a second color picker
-            report = RazerReport(0x0F, 0x02, 0x0C)  # 12 bytes data
+            report = RazerReport(0x0F, 0x02, 0x0C, transaction_id)  # 12 bytes data
             report.set_arguments(
                 0x01, SCROLL_WHEEL_LED, 0x03, 0x02, 0x00, 0x02,
                 color[0], color[1], color[2],  # First color
                 color[0], color[1], color[2]   # Second color (same for now)
             )
         elif effect == LEDEffect.REACTIVE and color:
-            report = RazerReport(0x0F, 0x02, 0x09)
+            report = RazerReport(0x0F, 0x02, 0x09, transaction_id)
             report.set_arguments(
                 0x01, SCROLL_WHEEL_LED, 0x02, 0x02, 0x00, 0x01,
                 color[0], color[1], color[2]
@@ -347,7 +418,7 @@ class RazerBasiliskControl:
     def set_scroll_effect_dual_color(self, effect: LEDEffect, color1: Tuple[int, int, int], color2: Tuple[int, int, int]):
         """Set scroll wheel LED effect with two colors (for dual breathing)"""
         if effect == LEDEffect.BREATHING_DUAL:
-            report = RazerReport(0x0F, 0x02, 0x0C)  # 12 bytes data
+            report = RazerReport(0x0F, 0x02, 0x0C, self.config.get('transaction_id', 0x1F))  # 12 bytes data
             report.set_arguments(
                 0x01, SCROLL_WHEEL_LED, 0x03, 0x02, 0x00, 0x02,
                 color1[0], color1[1], color1[2],  # First color
@@ -359,7 +430,7 @@ class RazerBasiliskControl:
     
     def get_poll_rate(self) -> int:
         """Get USB polling rate in Hz"""
-        report = RazerReport(0x00, 0x85, 0x01)  # GET_POLL_RATE
+        report = RazerReport(0x00, 0x85, 0x01, self.config.get('transaction_id', 0x1F))  # GET_POLL_RATE
         report.set_arguments(0x00)  # varstore
         response = self._send_command(report)
         
@@ -384,14 +455,14 @@ class RazerBasiliskControl:
         else:
             value = 0x03
             
-        report = RazerReport(0x00, 0x05, 0x01)  # SET_POLL_RATE
+        report = RazerReport(0x00, 0x05, 0x01, self.config.get('transaction_id', 0x1F))  # SET_POLL_RATE
         report.set_arguments(value)
         response = self._send_command(report)
         return response and response[0] == RAZER_CMD_SUCCESSFUL
     
     def get_idle_time(self) -> int:
         """Get device idle time in seconds"""
-        report = RazerReport(0x00, 0x87, 0x02)  # GET_IDLE_TIME
+        report = RazerReport(0x00, 0x87, 0x02, self.config.get('transaction_id', 0x1F))  # GET_IDLE_TIME
         report.set_arguments(0x00, 0x00)
         response = self._send_command(report)
         
@@ -405,7 +476,7 @@ class RazerBasiliskControl:
         seconds = max(0, min(900, seconds))
         time_bytes = struct.pack('>H', seconds)
         
-        report = RazerReport(0x00, 0x07, 0x02)  # SET_IDLE_TIME
+        report = RazerReport(0x00, 0x07, 0x02, self.config.get('transaction_id', 0x1F))  # SET_IDLE_TIME
         report.set_arguments(time_bytes[0], time_bytes[1])
         response = self._send_command(report)
         return response and response[0] == RAZER_CMD_SUCCESSFUL
@@ -420,9 +491,15 @@ if __name__ == "__main__":
         print("Testing robust Razer control...")
         dev = RazerBasiliskControl()
         
+        print(f"Device: {dev.get_device_name()}")
         print(f"Firmware: {dev.get_firmware_version()}")
-        print(f"Battery: {dev.get_battery_level()}%")
-        print(f"Charging: {dev.get_charging_status()}")
+        
+        if dev.has_battery():
+            print(f"Battery: {dev.get_battery_level()}%")
+            print(f"Charging: {dev.get_charging_status()}")
+        else:
+            print("Battery: Not supported (wired device)")
+        
         print(f"DPI: {dev.get_dpi()}")
         
         dev.close()

@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                             QProgressBar, QSpinBox)
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread
 from PyQt6.QtGui import QFont, QColor, QPalette
-from razer_control import RazerBasiliskControl, LEDEffect
+from razer_control import RazerBasiliskControl, LEDEffect, BASILISK_V3_X_HYPERSPEED_PID, DEATHADDER_V2_X_PID
 
 class RazerControlGUI(QMainWindow):
     def __init__(self):
@@ -42,12 +42,13 @@ class RazerControlGUI(QMainWindow):
             self.device = RazerBasiliskControl()
         except Exception as e:
             QMessageBox.critical(self, "Device Error", 
-                               f"Failed to connect to Razer Basilisk V3 X HyperSpeed:\n{str(e)}")
+                               f"Failed to connect to Razer device:\n{str(e)}")
             sys.exit(1)
             
     def init_ui(self):
         """Initialize the user interface"""
-        self.setWindowTitle("Razer Basilisk V3 X HyperSpeed Control - Press ESC or Ctrl+Q to quit")
+        device_name = self.device.get_device_name() if self.device else "Unknown"
+        self.setWindowTitle(f"Razer Device Control - {device_name} - Press ESC or Ctrl+Q to quit")
         self.setFixedSize(600, 800)
         
         # Add keyboard shortcuts
@@ -140,7 +141,7 @@ class RazerControlGUI(QMainWindow):
         layout.setSpacing(15)
         
         # Title
-        title = QLabel("RAZER BASILISK V3 X HYPERSPEED")
+        title = QLabel("RAZER DEVICE CONTROL")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_font = QFont("Arial", 16, QFont.Weight.Bold)
         title.setFont(title_font)
@@ -170,16 +171,21 @@ class RazerControlGUI(QMainWindow):
         group = QGroupBox("Device Information")
         layout = QGridLayout()
         
+        # Device name
+        layout.addWidget(QLabel("Device:"), 0, 0)
+        self.device_name_label = QLabel(self.device.get_device_name() if self.device else "Unknown")
+        layout.addWidget(self.device_name_label, 0, 1)
+        
         # Firmware version
-        layout.addWidget(QLabel("Firmware:"), 0, 0)
+        layout.addWidget(QLabel("Firmware:"), 1, 0)
         self.firmware_label = QLabel("Loading...")
-        layout.addWidget(self.firmware_label, 0, 1)
+        layout.addWidget(self.firmware_label, 1, 1)
         
         # Connection status
-        layout.addWidget(QLabel("Status:"), 1, 0)
+        layout.addWidget(QLabel("Status:"), 2, 0)
         self.status_label = QLabel("Connected")
         self.status_label.setStyleSheet("color: #00ff00;")
-        layout.addWidget(self.status_label, 1, 1)
+        layout.addWidget(self.status_label, 2, 1)
         
         group.setLayout(layout)
         parent_layout.addWidget(group)
@@ -316,7 +322,11 @@ class RazerControlGUI(QMainWindow):
         parent_layout.addWidget(group)
         
     def create_battery_group(self, parent_layout):
-        """Create battery status group"""
+        """Create battery status group (only for devices with battery)"""
+        if not self.device or not self.device.has_battery():
+            # Don't create battery group for wired devices
+            return
+            
         group = QGroupBox("Battery Status")
         layout = QVBoxLayout()
         
@@ -336,6 +346,10 @@ class RazerControlGUI(QMainWindow):
         
     def start_battery_monitoring(self):
         """Start battery monitoring using QTimer instead of thread"""
+        # Only start if device has battery
+        if not self.device or not self.device.has_battery():
+            return
+            
         self.battery_timer = QTimer()
         self.battery_timer.timeout.connect(self.update_battery_status)
         self.battery_timer.start(30000)  # Update every 30 seconds
@@ -345,6 +359,9 @@ class RazerControlGUI(QMainWindow):
         
     def update_battery_status(self):
         """Update battery status - called by timer in main thread"""
+        if not self.device or not self.device.has_battery():
+            return
+            
         try:
             battery = self.device.get_battery_level()
             
