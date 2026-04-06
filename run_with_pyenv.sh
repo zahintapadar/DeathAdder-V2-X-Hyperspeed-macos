@@ -1,19 +1,40 @@
 #!/bin/bash
-# This script preserves your pyenv environment when using sudo
+# This script runs the Razer GUI with proper Python environment and sudo privileges
 
-# Get the actual Python interpreter path (not the shim)
-PYTHON_PATH=$(pyenv which python3)
+# Get the directory where this script is located
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
-# If pyenv is not available, fall back to regular which
-if [ $? -ne 0 ]; then
-    PYTHON_PATH=$(which python3)
+# Find a local virtual environment Python (.venv preferred, then venv)
+VENV_PYTHON=""
+for candidate in \
+    "$SCRIPT_DIR/.venv/bin/python" \
+    "$SCRIPT_DIR/.venv/bin/python3" \
+    "$SCRIPT_DIR/venv/bin/python" \
+    "$SCRIPT_DIR/venv/bin/python3"
+do
+    if [ -f "$candidate" ]; then
+        VENV_PYTHON="$candidate"
+        break
+    fi
+done
+
+if [ -z "$VENV_PYTHON" ]; then
+    echo "Error: No virtual environment found in $SCRIPT_DIR/.venv or $SCRIPT_DIR/venv"
+    echo "Please create one first:"
+    echo "  python3 -m venv .venv"
+    echo "  source .venv/bin/activate"
+    echo "  pip install -r requirements.txt"
+    exit 1
 fi
 
-# Get the site-packages directory
-SITE_PACKAGES=$(python3 -c "import site; print(site.getsitepackages()[0])")
+# Get the GUI script path
+GUI_SCRIPT="$SCRIPT_DIR/${1:-razer_gui.py}"
 
-# Get the current PATH
-CURRENT_PATH=$PATH
+# Check if the GUI script exists
+if [ ! -f "$GUI_SCRIPT" ]; then
+    echo "Error: GUI script not found at $GUI_SCRIPT"
+    exit 1
+fi
 
-# Run the GUI with sudo, preserving the Python interpreter and PYTHONPATH
-sudo PYTHONPATH="$SITE_PACKAGES" PATH="$CURRENT_PATH" "$PYTHON_PATH" $1
+# Run with sudo, preserving the environment
+sudo "$VENV_PYTHON" "$GUI_SCRIPT"
